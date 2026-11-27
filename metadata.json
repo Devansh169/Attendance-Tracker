@@ -1,0 +1,6 @@
+{
+  "name": "RollCall — Campus Attendance",
+  "description": "Smart college attendance platform with 30-second dynamic QR codes, GPS geofencing, server-side timestamp validation, audit logs, and Excel export.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
