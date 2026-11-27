@@ -26,7 +26,9 @@ interface DummyStoreData {
   linkedSpreadsheets: Record<string, LinkedSpreadsheetsState>;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', 'rollcall-data')
+  : path.resolve(process.cwd(), '.data');
 const DATA_FILE = path.resolve(DATA_DIR, 'dummy-db.json');
 
 function toPublicUser(u: StoredUser): User {
