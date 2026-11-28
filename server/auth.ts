@@ -1,11 +1,40 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Request, Response, NextFunction } from 'express';
 import type { User, UserRole } from '../shared/types.ts';
 
-const RUNTIME_SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+let cachedFallbackSecret: string | null = null;
+
+function getSessionSecret(): Buffer {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length > 0) {
+    // Deterministically derive a 256-bit key so any non-empty SESSION_SECRET works consistently across serverless instances
+    return crypto.createHash('sha256').update(envSecret, 'utf8').digest();
+  }
+
+  if (!cachedFallbackSecret) {
+    if (!process.env.VERCEL) {
+      try {
+        const dir = path.resolve(process.cwd(), '.data');
+        const secretFile = path.resolve(dir, '.session-secret');
+        if (fs.existsSync(secretFile)) {
+          cachedFallbackSecret = fs.readFileSync(secretFile, 'utf8').trim();
+        } else {
+          cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(secretFile, cachedFallbackSecret, { mode: 0o600 });
+        }
+      } catch {
+        cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+      }
+    } else {
+      cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+    }
+  }
+
+  return crypto.createHash('sha256').update(cachedFallbackSecret, 'utf8').digest();
+}
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
@@ -71,7 +100,7 @@ export function signAuthToken(user: User): string {
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const signature = crypto
-    .createHmac('sha256', RUNTIME_SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encodedPayload)
     .digest('base64url');
   return `${encodedPayload}.${signature}`;
@@ -82,7 +111,7 @@ export function verifyAuthToken(token: string): TokenPayload | null {
   if (parts.length !== 2) return null;
   const [encodedPayload, providedSig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', RUNTIME_SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encodedPayload)
     .digest('base64url');
 
