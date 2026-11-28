@@ -17,9 +17,11 @@ import {
   signOutGoogleSheets,
   type SpreadsheetMetadata,
 } from '../lib/googleSheets.ts';
-import { api, ApiError, formatDateAndTime } from '../lib/api.ts';
+import { formatDateAndTime } from '../lib/api.ts';
+import { saveTeacherSheetsConfig } from '../lib/firestoreStore.ts';
 
 interface LinkedSheetModalProps {
+  teacherUid: string;
   sheetsState: LinkedSpreadsheetsState;
   onStateUpdated: (state: LinkedSpreadsheetsState, notice?: string) => void;
   onClose: () => void;
@@ -72,6 +74,7 @@ export function GoogleSignInButton({
 }
 
 export function LinkedSheetModal({
+  teacherUid,
   sheetsState,
   onStateUpdated,
   onClose,
@@ -137,13 +140,28 @@ export function LinkedSheetModal({
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.addLinkedSheet({
+      const existing = sheetsState.spreadsheets.find(
+        (s) => s.spreadsheetId === metadata.spreadsheetId
+      );
+      const nextItem = {
         spreadsheetId: metadata.spreadsheetId,
         spreadsheetUrl: sheetUrl.trim(),
         spreadsheetTitle: metadata.title,
         autoSyncEnabled,
-        connectedByEmail: googleEmail || undefined,
-      });
+        connectedByEmail: googleEmail || existing?.connectedByEmail || '',
+        connectedAt: existing?.connectedAt || new Date().toISOString(),
+        lastSyncedAt: existing?.lastSyncedAt || '',
+        lastSyncedTabName: existing?.lastSyncedTabName || '',
+        syncedSessions: existing?.syncedSessions ?? {},
+      };
+      const others = sheetsState.spreadsheets.filter(
+        (s) => s.spreadsheetId !== metadata.spreadsheetId
+      );
+      const nextState: LinkedSpreadsheetsState = {
+        activeSpreadsheetId: metadata.spreadsheetId,
+        spreadsheets: [nextItem, ...others],
+      };
+      const updated = await saveTeacherSheetsConfig(teacherUid, nextState);
       onStateUpdated(
         updated,
         `Linked "${metadata.title}" — a new worksheet tab will be added per completed class.`
@@ -152,7 +170,7 @@ export function LinkedSheetModal({
       setMetadata(null);
       setConfirmStep(false);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to save spreadsheet link.');
+      setError(err instanceof Error ? err.message : 'Unable to save spreadsheet link.');
     } finally {
       setBusy(false);
     }
@@ -162,12 +180,16 @@ export function LinkedSheetModal({
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.updateLinkedSheet(spreadsheetId, {
-        autoSyncEnabled: nextValue,
-      });
+      const nextState: LinkedSpreadsheetsState = {
+        ...sheetsState,
+        spreadsheets: sheetsState.spreadsheets.map((item) =>
+          item.spreadsheetId === spreadsheetId ? { ...item, autoSyncEnabled: nextValue } : item
+        ),
+      };
+      const updated = await saveTeacherSheetsConfig(teacherUid, nextState);
       onStateUpdated(updated);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not update auto-sync setting.');
+      setError(err instanceof Error ? err.message : 'Could not update auto-sync setting.');
     } finally {
       setBusy(false);
     }
@@ -177,10 +199,14 @@ export function LinkedSheetModal({
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.setActiveSheet(spreadsheetId);
+      const nextState: LinkedSpreadsheetsState = {
+        ...sheetsState,
+        activeSpreadsheetId: spreadsheetId,
+      };
+      const updated = await saveTeacherSheetsConfig(teacherUid, nextState);
       onStateUpdated(updated);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not switch active spreadsheet.');
+      setError(err instanceof Error ? err.message : 'Could not switch active spreadsheet.');
     } finally {
       setBusy(false);
     }
@@ -190,10 +216,20 @@ export function LinkedSheetModal({
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.removeLinkedSheet(spreadsheetId);
+      const remaining = sheetsState.spreadsheets.filter(
+        (item) => item.spreadsheetId !== spreadsheetId
+      );
+      const nextState: LinkedSpreadsheetsState = {
+        activeSpreadsheetId:
+          sheetsState.activeSpreadsheetId === spreadsheetId
+            ? remaining[0]?.spreadsheetId ?? null
+            : sheetsState.activeSpreadsheetId,
+        spreadsheets: remaining,
+      };
+      const updated = await saveTeacherSheetsConfig(teacherUid, nextState);
       onStateUpdated(updated, `Removed "${title}" from linked spreadsheets.`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not unlink spreadsheet.');
+      setError(err instanceof Error ? err.message : 'Could not unlink spreadsheet.');
     } finally {
       setBusy(false);
     }

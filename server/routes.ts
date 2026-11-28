@@ -1629,5 +1629,178 @@ export function createApiRouter(): express.Router {
     }
   );
 
+  // Stateless Excel export for Firestore-backed session roster (no server DB/session state required)
+  router.post('/export/session-xlsx', async (req, res) => {
+    try {
+      const body = req.body as {
+        session?: PublicAttendanceSession;
+        roster?: RosterRow[];
+      };
+      const session = body?.session;
+      const roster = Array.isArray(body?.roster) ? body.roster.slice(0, 1000) : [];
+      if (!session || typeof session.sessionId !== 'string' || typeof session.courseCode !== 'string') {
+        res.status(400).json({ error: 'Valid session metadata is required for Excel export.' });
+        return;
+      }
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'RollCall — IIIT Bhopal Attendance Platform';
+      workbook.created = new Date();
+
+      const sheet = workbook.addWorksheet('Attendance Register');
+      sheet.columns = [
+        { header: 'Scholar ID', key: 'scholarId', width: 16 },
+        { header: 'Student Name', key: 'name', width: 26 },
+        { header: 'IIIT Bhopal Email', key: 'email', width: 32 },
+        { header: 'Status', key: 'status', width: 14 },
+        { header: 'Check-In Time', key: 'time', width: 18 },
+        { header: 'GPS Distance (m)', key: 'distance', width: 18 },
+        { header: 'Remarks', key: 'remarks', width: 38 },
+      ];
+
+      sheet.insertRow(1, [
+        `${sanitizeExcelCell(session.courseCode)} — ${sanitizeExcelCell(session.subject)}`,
+      ]);
+      sheet.insertRow(2, [
+        `Session ID: ${sanitizeExcelCell(session.sessionId)} | Room: ${sanitizeExcelCell(session.room)} | Faculty: ${sanitizeExcelCell(session.teacherName)}`,
+      ]);
+      sheet.insertRow(3, [
+        `Window: ${formatTimeDisplay(session.startTime)} – ${formatTimeDisplay(session.endTime)} | Geofence: ±${Number(session.radiusMeters) || 20} m | Present: ${Number(session.presentCount) || 0} / ${Number(session.totalStudents) || roster.length}`,
+      ]);
+      sheet.insertRow(4, []);
+
+      sheet.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+      sheet.getRow(2).font = { size: 10, color: { argb: 'FF475569' } };
+      sheet.getRow(3).font = { size: 10, color: { argb: 'FF475569' } };
+
+      const headerRow = sheet.getRow(5);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF1E40AF' },
+      };
+
+      for (const row of roster) {
+        const added = sheet.addRow({
+          scholarId: sanitizeExcelCell(row.scholarId || row.rollNumber || ''),
+          name: sanitizeExcelCell(row.name || ''),
+          email: sanitizeExcelCell(row.email || ''),
+          status: sanitizeExcelCell(row.status || 'Absent'),
+          time: row.time ? formatTimeDisplay(row.time) : '—',
+          distance: typeof row.distanceMeters === 'number' ? `${row.distanceMeters} m` : '—',
+          remarks: sanitizeExcelCell(
+            row.status === 'Present'
+              ? 'Verified QR + GPS'
+              : row.reason || 'Not recorded in session window'
+          ),
+        });
+        const statusCell = added.getCell('status');
+        if (row.status === 'Present') {
+          statusCell.font = { bold: true, color: { argb: 'FF047857' } };
+        } else if (row.status === 'Rejected') {
+          statusCell.font = { bold: true, color: { argb: 'FFB91C1C' } };
+        } else {
+          statusCell.font = { color: { argb: 'FF64748B' } };
+        }
+      }
+
+      const safeCourse = session.courseCode.replace(/[^A-Z0-9_-]/gi, '') || 'SESSION';
+      const safeId = session.sessionId.replace(/[^A-Z0-9_-]/gi, '') || 'EXPORT';
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="attendance-${safeCourse}-${safeId}.xlsx"`
+      );
+      const buffer = await workbook.xlsx.writeBuffer();
+      res.send(Buffer.from(buffer));
+    } catch {
+      res.status(500).json({ error: 'Unable to generate Excel attendance sheet.' });
+    }
+  });
+
+  // Stateless Excel export for Firestore-backed <75% attendance tracker
+  router.post('/export/tracker-xlsx', async (req, res) => {
+    try {
+      const body = req.body as {
+        tracker?: TeacherTrackerResponse;
+        teacherName?: string;
+      };
+      const tracker = body?.tracker;
+      if (!tracker || !Array.isArray(tracker.students)) {
+        res.status(400).json({ error: 'Valid tracker data is required for Excel export.' });
+        return;
+      }
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'RollCall — IIIT Bhopal Attendance Platform';
+      workbook.created = new Date();
+
+      const sheet = workbook.addWorksheet('75% Attendance Tracker');
+      sheet.columns = [
+        { header: 'Scholar ID', key: 'scholarId', width: 16 },
+        { header: 'Student Name', key: 'name', width: 26 },
+        { header: 'IIIT Bhopal Email', key: 'email', width: 32 },
+        { header: 'Attended', key: 'attended', width: 12 },
+        { header: 'Total Classes', key: 'total', width: 14 },
+        { header: 'Attendance %', key: 'pct', width: 15 },
+        { header: '75% Standing', key: 'standing', width: 26 },
+      ];
+
+      const scopeLabel = tracker.selectedCourseCode || 'All Assigned Subjects';
+      sheet.insertRow(1, [`IIIT Bhopal Attendance Tracker — ${sanitizeExcelCell(scopeLabel)}`]);
+      sheet.insertRow(2, [
+        `Faculty: ${sanitizeExcelCell(body.teacherName || 'Professor')} | Threshold: ${tracker.threshold}% | Below 75%: ${tracker.summary.belowThresholdCount} of ${tracker.summary.totalStudents} students`,
+      ]);
+      sheet.insertRow(3, []);
+
+      sheet.getRow(1).font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+      sheet.getRow(2).font = { size: 10, color: { argb: 'FF475569' } };
+
+      const headerRow = sheet.getRow(4);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF1E40AF' },
+      };
+
+      for (const stu of tracker.students.slice(0, 1000)) {
+        const added = sheet.addRow({
+          scholarId: sanitizeExcelCell(stu.scholarId),
+          name: sanitizeExcelCell(stu.name),
+          email: sanitizeExcelCell(stu.email),
+          attended: stu.attended,
+          total: stu.total,
+          pct: `${stu.percentage.toFixed(1)}%`,
+          standing: stu.belowThreshold
+            ? `Below 75% (Need ${stu.classesNeededFor75})`
+            : 'On Track (>= 75%)',
+        });
+        const standingCell = added.getCell('standing');
+        standingCell.font = stu.belowThreshold
+          ? { bold: true, color: { argb: 'FFB91C1C' } }
+          : { bold: true, color: { argb: 'FF047857' } };
+      }
+
+      const suffix = (tracker.selectedCourseCode || 'ASSIGNED').replace(/[^A-Z0-9_-]/gi, '');
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="attendance-tracker-${suffix}.xlsx"`
+      );
+      const buffer = await workbook.xlsx.writeBuffer();
+      res.send(Buffer.from(buffer));
+    } catch {
+      res.status(500).json({ error: 'Unable to generate Excel tracker report.' });
+    }
+  });
+
   return router;
 }

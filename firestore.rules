@@ -1,0 +1,515 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Token-only bootstrap admin check (safe inside allow list — zero DB reads)
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'graghav13y@gmail.com';
+    }
+
+    // Full admin check for single-document / write operations
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isTeacherUser() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+      );
+    }
+
+    // === Validation Blueprints (Anti-Update-Gap) ===
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'scholarId', 'department', 'assignedSubjects', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'scholarId', 'department', 'assignedSubjects', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        (data.role == 'student' || data.role == 'teacher') &&
+        data.scholarId is string && data.scholarId.size() <= 24 && data.scholarId.matches('^[A-Z0-9]*$') &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+        data.assignedSubjects is list && data.assignedSubjects.size() <= 20 &&
+        (data.assignedSubjects.size() == 0 || data.assignedSubjects[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacultyAllowlist(data) {
+      return data.keys().hasAll(['email', 'name', 'assignedSubjects', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'assignedSubjects', 'createdAt']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.assignedSubjects is list && data.assignedSubjects.size() <= 20 &&
+        (data.assignedSubjects.size() == 0 || data.assignedSubjects[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRosterStudent(data) {
+      return data.keys().hasAll(['scholarId', 'name', 'email', 'department', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['scholarId', 'name', 'email', 'department', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.scholarId is string && data.scholarId.size() >= 4 && data.scholarId.size() <= 24 &&
+        data.scholarId.matches('^[A-Z0-9]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 100 &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll([
+          'sessionId', 'courseCode', 'subject', 'room', 'teacherUid', 'teacherName',
+          'startTime', 'endTime', 'tokenIssuedAt', 'tokenExpiresAt',
+          'latitude', 'longitude', 'radiusMeters', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'courseCode', 'subject', 'room', 'teacherUid', 'teacherName',
+          'startTime', 'endTime', 'tokenIssuedAt', 'tokenExpiresAt',
+          'latitude', 'longitude', 'radiusMeters', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 32 &&
+        data.sessionId.matches('^[A-Z0-9_\\-]+$') &&
+        data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 20 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
+        data.room is string && data.room.size() >= 2 && data.room.size() <= 80 &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 80 &&
+        data.startTime is string && data.startTime.size() >= 10 && data.startTime.size() <= 40 &&
+        data.endTime is string && data.endTime.size() >= 10 && data.endTime.size() <= 40 &&
+        data.tokenIssuedAt is string && data.tokenIssuedAt.size() >= 10 && data.tokenIssuedAt.size() <= 40 &&
+        data.tokenExpiresAt is string && data.tokenExpiresAt.size() >= 10 && data.tokenExpiresAt.size() <= 40 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.radiusMeters is number && data.radiusMeters >= 5 && data.radiusMeters <= 500 &&
+        (data.status == 'active' || data.status == 'ended') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateQr(data) {
+      return data.keys().hasAll(['teacherUid', 'token', 'tokenHash', 'tokenIssuedAt', 'tokenExpiresAt', 'tokenExpiresAtTs', 'updatedAt']) &&
+        data.keys().hasOnly(['teacherUid', 'token', 'tokenHash', 'tokenIssuedAt', 'tokenExpiresAt', 'tokenExpiresAtTs', 'updatedAt']) &&
+        isValidId(data.teacherUid) &&
+        data.token is string && data.token.size() >= 6 && data.token.size() <= 64 &&
+        data.tokenHash is string && data.tokenHash.size() >= 16 && data.tokenHash.size() <= 128 &&
+        data.tokenIssuedAt is string && data.tokenIssuedAt.size() >= 10 && data.tokenIssuedAt.size() <= 40 &&
+        data.tokenExpiresAt is string && data.tokenExpiresAt.size() >= 10 && data.tokenExpiresAt.size() <= 40 &&
+        data.tokenExpiresAtTs is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+          'scholarId', 'studentUid', 'studentName', 'studentEmail', 'sessionId',
+          'courseCode', 'subject', 'room', 'teacherUid', 'teacherName',
+          'latitude', 'longitude', 'distanceMeters', 'submittedTokenHash',
+          'status', 'time', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'scholarId', 'studentUid', 'studentName', 'studentEmail', 'sessionId',
+          'courseCode', 'subject', 'room', 'teacherUid', 'teacherName',
+          'latitude', 'longitude', 'distanceMeters', 'submittedTokenHash',
+          'status', 'time', 'createdAt'
+        ]) &&
+        data.scholarId is string && data.scholarId.size() >= 4 && data.scholarId.size() <= 24 &&
+        data.scholarId.matches('^[A-Z0-9]+$') &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        data.studentEmail is string && data.studentEmail.size() >= 5 && data.studentEmail.size() <= 120 &&
+        data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 32 &&
+        data.sessionId.matches('^[A-Z0-9_\\-]+$') &&
+        data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 20 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
+        data.room is string && data.room.size() >= 2 && data.room.size() <= 80 &&
+        isValidId(data.teacherUid) &&
+        data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 80 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 50000000 &&
+        data.submittedTokenHash is string && data.submittedTokenHash.size() >= 16 && data.submittedTokenHash.size() <= 128 &&
+        data.status == 'Accepted' &&
+        data.time is string && data.time.size() >= 10 && data.time.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'sessionId', 'teacherUid', 'studentUid', 'scholarId', 'studentName',
+          'email', 'subject', 'latitude', 'longitude', 'distanceMeters',
+          'browser', 'status', 'reason', 'time', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'sessionId', 'teacherUid', 'studentUid', 'scholarId', 'studentName',
+          'email', 'subject', 'latitude', 'longitude', 'distanceMeters',
+          'browser', 'status', 'reason', 'time', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 32 &&
+        data.sessionId.matches('^[A-Z0-9_\\-]+$') &&
+        isValidId(data.teacherUid) &&
+        isValidId(data.studentUid) &&
+        data.scholarId is string && data.scholarId.size() <= 24 &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 120 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.distanceMeters is number && data.distanceMeters >= 0 && data.distanceMeters <= 50000000 &&
+        data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 80 &&
+        (data.status == 'Accepted' || data.status == 'Rejected') &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240 &&
+        data.time is string && data.time.size() >= 10 && data.time.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTeacherSheets(data) {
+      return data.keys().hasAll(['teacherUid', 'activeSpreadsheetId', 'spreadsheets', 'updatedAt']) &&
+        data.keys().hasOnly(['teacherUid', 'activeSpreadsheetId', 'spreadsheets', 'updatedAt']) &&
+        isValidId(data.teacherUid) &&
+        data.activeSpreadsheetId is string && data.activeSpreadsheetId.size() <= 128 &&
+        data.spreadsheets is list && data.spreadsheets.size() <= 25 &&
+        (data.spreadsheets.size() == 0 || data.spreadsheets[0] is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    // === Startup Connection Check ===
+    match /test/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list, write: if false;
+    }
+
+    // === Admins Collection ===
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create, update, delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // === Users Collection (Strict PII Isolation) ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        userId == request.auth.uid &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().role == 'student' ||
+          (
+            incoming().role == 'teacher' &&
+            exists(/databases/$(database)/documents/facultyAllowlist/$(request.auth.token.email))
+          )
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'scholarId', 'department', 'assignedSubjects', 'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'scholarId', 'department', 'assignedSubjects', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // === Faculty Allowlist ===
+    match /facultyAllowlist/{emailId} {
+      allow get: if isVerified() && emailId is string && emailId.size() <= 120 &&
+        (isAdmin() || emailId == request.auth.token.email);
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isVerified() && isAdmin() &&
+        emailId is string && emailId.size() <= 120 &&
+        isValidFacultyAllowlist(incoming()) &&
+        incoming().createdAt == request.time;
+      allow delete: if isVerified() && isAdmin();
+    }
+
+    // === Student Roster Collection ===
+    match /roster/{scholarId} {
+      allow get: if isValidId(scholarId) && isVerified() &&
+        (isAdmin() || existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email || isTeacherUser());
+      allow list: if isVerified() &&
+        (isBootstrapAdmin() || existing().ownerUid == request.auth.uid || existing().email == request.auth.token.email);
+
+      allow create: if isVerified() &&
+        isValidId(scholarId) &&
+        isValidRosterStudent(incoming()) &&
+        incoming().scholarId == scholarId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (isTeacherUser() && incoming().ownerUid == request.auth.uid));
+
+      allow update: if isVerified() &&
+        isValidId(scholarId) &&
+        isValidRosterStudent(incoming()) &&
+        incoming().scholarId == existing().scholarId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'department', 'ownerUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            isTeacherUser() &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'email', 'department', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(scholarId) && isVerified() &&
+        (isAdmin() || (isTeacherUser() && existing().ownerUid == request.auth.uid));
+    }
+
+    // === Attendance Sessions Collection ===
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isVerified();
+      allow list: if isVerified() && (
+        isBootstrapAdmin() ||
+        existing().teacherUid == request.auth.uid ||
+        existing().status == 'active' ||
+        existing().status == 'ended'
+      );
+
+      allow create: if isVerified() &&
+        isValidId(sessionId) &&
+        isValidSession(incoming()) &&
+        incoming().sessionId == sessionId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isTeacherUser() && incoming().teacherUid == request.auth.uid)
+        );
+
+      allow update: if isVerified() &&
+        isValidId(sessionId) &&
+        isValidSession(incoming()) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().teacherUid == existing().teacherUid &&
+        incoming().courseCode == existing().courseCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'active' &&
+            existing().teacherUid == request.auth.uid &&
+            isTeacherUser() &&
+            (
+              // Action: Rotate QR token metadata
+              (
+                incoming().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'tokenIssuedAt', 'tokenExpiresAt', 'updatedAt'
+                ])
+              ) ||
+              // Action: End Session (Terminal State Transition)
+              (
+                incoming().status == 'ended' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'endTime', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(sessionId) && isVerified() &&
+        (isAdmin() || (existing().teacherUid == request.auth.uid && isTeacherUser()));
+
+      // --- Private Raw QR Token & Hash Subcollection (Teacher / Admin Only) ---
+      match /private/{docId} {
+        allow get: if isValidId(sessionId) && isValidId(docId) && isVerified() &&
+          (isAdmin() || existing().teacherUid == request.auth.uid);
+        allow list: if false;
+
+        allow create: if isVerified() &&
+          isValidId(sessionId) &&
+          docId == 'qr' &&
+          isValidPrivateQr(incoming()) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/sessions/$(sessionId)) &&
+          (
+            isAdmin() ||
+            (
+              incoming().teacherUid == request.auth.uid &&
+              get(/databases/$(database)/documents/sessions/$(sessionId)).data.teacherUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerified() &&
+          isValidId(sessionId) &&
+          docId == 'qr' &&
+          isValidPrivateQr(incoming()) &&
+          incoming().teacherUid == existing().teacherUid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'token', 'tokenHash', 'tokenIssuedAt', 'tokenExpiresAt', 'tokenExpiresAtTs', 'updatedAt'
+          ]) &&
+          (isAdmin() || existing().teacherUid == request.auth.uid);
+
+        allow delete: if isValidId(sessionId) && isValidId(docId) && isVerified() &&
+          (isAdmin() || existing().teacherUid == request.auth.uid);
+      }
+
+      // --- Attendance Subcollection (Master Gate + Atomic 1-per-session + Secret QR Hash Verification) ---
+      match /attendance/{scholarId} {
+        allow get: if isValidId(sessionId) && isValidId(scholarId) && isVerified() &&
+          (isAdmin() || existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid);
+        allow list: if isVerified() &&
+          (isBootstrapAdmin() || existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid);
+
+        allow create: if isVerified() &&
+          isValidId(sessionId) &&
+          isValidId(scholarId) &&
+          isValidAttendanceRecord(incoming()) &&
+          incoming().sessionId == sessionId &&
+          incoming().scholarId == scholarId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/sessions/$(sessionId)) &&
+          (
+            isAdmin() ||
+            (
+              incoming().studentUid == request.auth.uid &&
+              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.scholarId == scholarId &&
+              get(/databases/$(database)/documents/sessions/$(sessionId)).data.status == 'active' &&
+              get(/databases/$(database)/documents/sessions/$(sessionId)).data.teacherUid == incoming().teacherUid &&
+              exists(/databases/$(database)/documents/sessions/$(sessionId)/private/qr) &&
+              get(/databases/$(database)/documents/sessions/$(sessionId)/private/qr).data.tokenHash == incoming().submittedTokenHash &&
+              request.time <= get(/databases/$(database)/documents/sessions/$(sessionId)/private/qr).data.tokenExpiresAtTs &&
+              incoming().distanceMeters <= get(/databases/$(database)/documents/sessions/$(sessionId)).data.radiusMeters
+            )
+          );
+
+        allow update, delete: if isValidId(sessionId) && isValidId(scholarId) && isAdmin();
+      }
+
+      // --- Audit Logs Subcollection (Append-Only) ---
+      match /auditLogs/{logId} {
+        allow get: if isValidId(sessionId) && isValidId(logId) && isVerified() &&
+          (isAdmin() || existing().teacherUid == request.auth.uid || existing().studentUid == request.auth.uid);
+        allow list: if isVerified() &&
+          (isBootstrapAdmin() || existing().teacherUid == request.auth.uid || existing().studentUid == request.auth.uid);
+
+        allow create: if isVerified() &&
+          isValidId(sessionId) &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming()) &&
+          incoming().id == logId &&
+          incoming().sessionId == sessionId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/sessions/$(sessionId)) &&
+          (
+            isAdmin() ||
+            (
+              incoming().studentUid == request.auth.uid &&
+              get(/databases/$(database)/documents/sessions/$(sessionId)).data.teacherUid == incoming().teacherUid
+            )
+          );
+
+        allow update, delete: if isValidId(sessionId) && isValidId(logId) && isAdmin();
+      }
+    }
+
+    // === Collection Group Rules for Student Tracker & History Queries ===
+    match /{path=**}/attendance/{scholarId} {
+      allow list: if isVerified() &&
+        (isBootstrapAdmin() || existing().studentUid == request.auth.uid || existing().teacherUid == request.auth.uid);
+    }
+
+    match /{path=**}/auditLogs/{logId} {
+      allow list: if isVerified() &&
+        (isBootstrapAdmin() || existing().teacherUid == request.auth.uid || existing().studentUid == request.auth.uid);
+    }
+
+    // === Linked Google Sheets Config (Owner-Only) ===
+    match /teacherSheets/{teacherUid} {
+      allow get: if isValidId(teacherUid) && (isOwner(teacherUid) || isAdmin());
+      allow list: if isVerified() && (isBootstrapAdmin() || existing().teacherUid == request.auth.uid);
+
+      allow create: if isVerified() &&
+        isValidId(teacherUid) &&
+        isValidTeacherSheets(incoming()) &&
+        incoming().teacherUid == teacherUid &&
+        incoming().updatedAt == request.time &&
+        (isOwner(teacherUid) || isAdmin());
+
+      allow update: if isVerified() &&
+        isValidId(teacherUid) &&
+        isValidTeacherSheets(incoming()) &&
+        incoming().teacherUid == existing().teacherUid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'activeSpreadsheetId', 'spreadsheets', 'updatedAt'
+        ]) &&
+        (isOwner(teacherUid) || isAdmin());
+
+      allow delete: if isValidId(teacherUid) && (isOwner(teacherUid) || isAdmin());
+    }
+  }
+}

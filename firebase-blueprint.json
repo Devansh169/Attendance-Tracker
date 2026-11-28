@@ -1,0 +1,546 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated profile for a RollCall student or professor at IIIT Bhopal.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID of the user."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name of the student or professor."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified email address associated with the user."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "teacher"],
+          "description": "Workspace role governing student check-in vs. professor management views."
+        },
+        "scholarId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]*$",
+          "description": "IIIT Bhopal Scholar ID (e.g. 26U020013 for Devansh)."
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Academic department or batch."
+        },
+        "assignedSubjects": {
+          "type": "array",
+          "description": "Subjects assigned to a professor (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "name", "email", "role", "scholarId", "department", "assignedSubjects", "createdAt", "updatedAt"]
+    },
+    "FacultyAllowlistEntry": {
+      "title": "FacultyAllowlistEntry",
+      "description": "Trusted allowlist entry authorizing a verified email to register as a professor.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "assignedSubjects": {
+          "type": "array",
+          "description": "Assigned subjects for this faculty member (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "name", "assignedSubjects", "createdAt"]
+    },
+    "RosterStudent": {
+      "title": "RosterStudent",
+      "description": "Student entry in the IIIT Bhopal classroom roster (pre-seeded with dummy data including Devansh 26U020013 and replaceable with real data).",
+      "type": "object",
+      "properties": {
+        "scholarId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["scholarId", "name", "email", "department", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Classroom attendance session with rotating QR token hash, time window, and 20m GPS geofence.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "courseCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "room": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "tokenIssuedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "tokenExpiresAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "radiusMeters": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "ended"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "courseCode",
+        "subject",
+        "room",
+        "teacherUid",
+        "teacherName",
+        "startTime",
+        "endTime",
+        "tokenIssuedAt",
+        "tokenExpiresAt",
+        "latitude",
+        "longitude",
+        "radiusMeters",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SessionPrivateQr": {
+      "title": "SessionPrivateQr",
+      "description": "Teacher-only raw rotating QR token and SHA-256 tokenHash isolated from student reads.",
+      "type": "object",
+      "properties": {
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64
+        },
+        "tokenHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "tokenIssuedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "tokenExpiresAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "tokenExpiresAtTs": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["teacherUid", "token", "tokenHash", "tokenIssuedAt", "tokenExpiresAt", "tokenExpiresAtTs", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Immutable verified attendance check-in stored under sessions/{sessionId}/attendance/{scholarId} to enforce one attendance per session atomically.",
+      "type": "object",
+      "properties": {
+        "scholarId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "studentEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "courseCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "room": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "distanceMeters": {
+          "type": "number"
+        },
+        "submittedTokenHash": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Accepted"]
+        },
+        "time": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "scholarId",
+        "studentUid",
+        "studentName",
+        "studentEmail",
+        "sessionId",
+        "courseCode",
+        "subject",
+        "room",
+        "teacherUid",
+        "teacherName",
+        "latitude",
+        "longitude",
+        "distanceMeters",
+        "submittedTokenHash",
+        "status",
+        "time",
+        "createdAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Append-only verification log for accepted and rejected attendance check-in attempts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scholarId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "distanceMeters": {
+          "type": "number"
+        },
+        "browser": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Accepted", "Rejected"]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "time": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "sessionId",
+        "teacherUid",
+        "studentUid",
+        "scholarId",
+        "studentName",
+        "email",
+        "subject",
+        "latitude",
+        "longitude",
+        "distanceMeters",
+        "browser",
+        "status",
+        "reason",
+        "time",
+        "createdAt"
+      ]
+    },
+    "TeacherSheetsConfig": {
+      "title": "TeacherSheetsConfig",
+      "description": "Linked Google Spreadsheets list and active dropdown selection for a professor.",
+      "type": "object",
+      "properties": {
+        "teacherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeSpreadsheetId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "spreadsheets": {
+          "type": "array",
+          "description": "Array of linked Google Spreadsheet metadata items (max 25)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["teacherUid", "activeSpreadsheetId", "spreadsheets", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated by owner UID and admin."
+    },
+    "/facultyAllowlist/{emailId}": {
+      "schema": { "$ref": "#/entities/FacultyAllowlistEntry" },
+      "description": "Admin-managed faculty allowlist for professor role verification."
+    },
+    "/roster/{scholarId}": {
+      "schema": { "$ref": "#/entities/RosterStudent" },
+      "description": "Campus student roster including Devansh (26U020013), easily replaceable with real data."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Attendance sessions storing tokenHash (never raw QR token) and geofence parameters."
+    },
+    "/sessions/{sessionId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/SessionPrivateQr" },
+      "description": "Teacher-only raw rotating QR token isolated from student reads."
+    },
+    "/sessions/{sessionId}/attendance/{scholarId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Immutable atomic per-student attendance record enforcing one submission per session."
+    },
+    "/sessions/{sessionId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only audit trail for accepted and rejected check-in attempts."
+    },
+    "/teacherSheets/{teacherUid}": {
+      "schema": { "$ref": "#/entities/TeacherSheetsConfig" },
+      "description": "Multi-spreadsheet Google Sheets configuration scoped to each professor."
+    }
+  }
+}

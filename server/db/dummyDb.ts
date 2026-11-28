@@ -203,7 +203,7 @@ function buildSeedData(): DummyStoreData {
     }),
     makeSeededUser({
       uid: 'stu_013',
-      name: 'Tanvi Rao',
+      name: 'Devansh',
       email: '26U020013@iiitbhopal.ac.in',
       role: 'student',
       scholarId: '26U020013',
@@ -621,9 +621,9 @@ function buildSeedData(): DummyStoreData {
     });
   });
 
-  // Rejected attempts for audit log visibility (1 in CS301, 1 in CS301, 1 in CS308)
+  // Rejected attempts for audit log visibility (2 in CS301, 1 in CS308)
   const kabir = users.find((u) => u.uid === 'stu_003')!;
-  const tanvi = users.find((u) => u.uid === 'stu_013')!;
+  const devansh = users.find((u) => u.uid === 'stu_013')!;
   auditLogs.push(
     {
       id: 'aud_rej_001',
@@ -645,11 +645,11 @@ function buildSeedData(): DummyStoreData {
     },
     {
       id: 'aud_rej_002',
-      studentId: tanvi.uid,
-      studentName: tanvi.name,
-      email: tanvi.email,
-      scholarId: tanvi.scholarId,
-      rollNumber: tanvi.scholarId,
+      studentId: devansh.uid,
+      studentName: devansh.name,
+      email: devansh.email,
+      scholarId: devansh.scholarId,
+      rollNumber: devansh.scholarId,
       time: new Date(activeSessionStart + 7 * minute).toISOString(),
       latitude: campusLat + 0.00002,
       longitude: campusLng + 0.00001,

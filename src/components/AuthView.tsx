@@ -1,107 +1,160 @@
 import React, { useEffect, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   ArrowRight,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Check,
-  KeyRound,
-  Lock,
-  Mail,
+  LogOut,
   Plus,
   QrCode,
+  ShieldCheck,
   Trash2,
   User as UserIcon,
 } from 'lucide-react';
-import type { AssignedSubject, IssuedCredentialPreview, User, UserRole } from '../../shared/types.ts';
-import { api, ApiError } from '../lib/api.ts';
+import type { AssignedSubject, User, UserRole } from '../../shared/types.ts';
+import { signInWithGooglePopup, signOutFirebase } from '../lib/firebase.ts';
+import {
+  checkFacultyAllowlist,
+  createUserProfile,
+  DEFAULT_ASSIGNED_SUBJECTS,
+  DEVANSH_NAME,
+  DEVANSH_SCHOLAR_ID,
+  isBootstrapAdminEmail,
+} from '../lib/firestoreStore.ts';
+import { GoogleSignInButton } from './LinkedSheetModal.tsx';
 
 interface AuthViewProps {
-  onAuthenticated: (user: User, token: string) => void;
+  firebaseUser: FirebaseUser | null;
   pendingDeepLink: { sessionId: string; token: string } | null;
+  onProfileReady: (profile: User) => void;
 }
 
-export function AuthView({ onAuthenticated, pendingDeepLink }: AuthViewProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('student');
-  const [assignedSubjects, setAssignedSubjects] = useState<AssignedSubject[]>([
-    { courseCode: 'CS309', subject: 'Operating Systems' },
-  ]);
-  const [loading, setLoading] = useState(false);
+export function AuthView({
+  firebaseUser,
+  pendingDeepLink,
+  onProfileReady,
+}: AuthViewProps) {
+  const [signingIn, setSigningIn] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [issuedAccounts, setIssuedAccounts] = useState<IssuedCredentialPreview[]>([]);
-  const [credentialsOpen, setCredentialsOpen] = useState(false);
-  const [copiedUid, setCopiedUid] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
 
+  // Onboarding profile state (shown only on first Google sign-in before users/{uid} exists)
+  const [canBeTeacher, setCanBeTeacher] = useState(false);
+  const [checkingRole, setCheckingRole] = useState(false);
+  const [role, setRole] = useState<UserRole>('student');
+  const [name, setName] = useState('');
+  const [scholarId, setScholarId] = useState('');
+  const [department, setDepartment] = useState('B.Tech CSE · Batch 02');
+  const [assignedSubjects, setAssignedSubjects] = useState<AssignedSubject[]>(
+    DEFAULT_ASSIGNED_SUBJECTS
+  );
+
   useEffect(() => {
-    api
-      .getIssuedCredentials()
+    if (!firebaseUser) return;
+    let active = true;
+    const email = (firebaseUser.email || '').trim().toLowerCase();
+    const isAdmin = isBootstrapAdminEmail(email);
+
+    // Pre-fill sensible defaults from Google account or IIIT Bhopal Scholar ID email
+    const scholarMatch = email.match(/^(\d{2}u\d{2}\d{4})@iiitbhopal\.ac\.in$/i);
+    if (scholarMatch) {
+      setScholarId(scholarMatch[1].toUpperCase());
+    } else if (isAdmin) {
+      setScholarId(DEVANSH_SCHOLAR_ID);
+    }
+
+    setName(isAdmin ? DEVANSH_NAME : firebaseUser.displayName || '');
+
+    setCheckingRole(true);
+    checkFacultyAllowlist(email)
       .then((res) => {
-        if (res.enabled) {
-          setIssuedAccounts(res.accounts);
+        if (!active) return;
+        setCanBeTeacher(res.allowed);
+        if (res.allowed) {
+          setRole('teacher');
+          setDepartment('Computer Science & Engineering · IIIT Bhopal');
+          if (res.assignedSubjects && res.assignedSubjects.length > 0) {
+            setAssignedSubjects(res.assignedSubjects);
+          }
+        } else {
+          setRole('student');
         }
       })
-      .catch(() => {
-        // Ignore if issued credentials directory is unavailable
+      .finally(() => {
+        if (active) setCheckingRole(false);
       });
-  }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser]);
+
+  const handleGoogleSignIn = async () => {
     setError(null);
-    setLoading(true);
+    setSigningIn(true);
     try {
-      if (mode === 'login') {
-        const res = await api.login(email, password);
-        onAuthenticated(res.user, res.token);
-      } else {
-        const cleanedSubjects =
-          role === 'teacher'
-            ? assignedSubjects
-                .map((s) => ({
-                  courseCode: s.courseCode.trim().toUpperCase(),
-                  subject: s.subject.trim(),
-                }))
-                .filter((s) => s.courseCode.length >= 2 && s.subject.length >= 2)
-            : undefined;
-
-        const res = await api.register({
-          name,
-          email,
-          password,
-          role,
-          assignedSubjects: cleanedSubjects,
-        });
-        onAuthenticated(res.user, res.token);
-      }
+      await signInWithGooglePopup();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to complete sign in.');
+      const msg =
+        err instanceof Error ? err.message : 'Google sign-in was cancelled or blocked.';
+      setError(
+        msg.includes('popup-closed')
+          ? 'Sign-in popup was closed. Please click Continue with Google again.'
+          : msg.includes('unauthorized-domain')
+          ? 'This domain is not yet added to Firebase Authorized Domains. Add your Vercel domain in Firebase Console → Authentication → Settings → Authorized domains.'
+          : msg
+      );
     } finally {
-      setLoading(false);
+      setSigningIn(false);
     }
   };
 
-  const handleFillCredentials = (acct: IssuedCredentialPreview) => {
-    setMode('login');
-    setEmail(acct.email);
-    setPassword(acct.initialPassword ?? '');
+  const handleCreateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) return;
     setError(null);
-  };
 
-  const handleCopyPassword = async (acct: IssuedCredentialPreview) => {
-    if (!acct.initialPassword) return;
+    if (name.trim().length < 2) {
+      setError('Please enter your full name (at least 2 characters).');
+      return;
+    }
+
+    if (role === 'student') {
+      const cleanId = scholarId.trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,24}$/.test(cleanId)) {
+        setError('Enter a valid IIIT Bhopal Scholar ID (e.g. 26U020013).');
+        return;
+      }
+    }
+
+    const cleanedSubjects =
+      role === 'teacher'
+        ? assignedSubjects
+            .map((s) => ({
+              courseCode: s.courseCode.trim().toUpperCase(),
+              subject: s.subject.trim(),
+            }))
+            .filter((s) => s.courseCode.length >= 2 && s.subject.length >= 2)
+        : [];
+
+    if (role === 'teacher' && cleanedSubjects.length === 0) {
+      setError('Add at least one assigned subject (course code and title).');
+      return;
+    }
+
+    setSavingProfile(true);
     try {
-      await navigator.clipboard.writeText(acct.initialPassword);
-      setCopiedUid(acct.uid);
-      window.setTimeout(() => setCopiedUid(null), 1800);
-    } catch {
-      // Fallback: fill directly into form
-      handleFillCredentials(acct);
+      const profile = await createUserProfile(firebaseUser, {
+        name: name.trim(),
+        role,
+        scholarId: role === 'student' ? scholarId.trim().toUpperCase() : '',
+        department: department.trim() || 'IIIT Bhopal',
+        assignedSubjects: cleanedSubjects,
+      });
+      onProfileReady(profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save your RollCall profile.');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -118,9 +171,6 @@ export function AuthView({ onAuthenticated, pendingDeepLink }: AuthViewProps) {
   const removeSubjectRow = (index: number) => {
     setAssignedSubjects((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
   };
-
-  const facultyAccounts = issuedAccounts.filter((a) => a.role === 'teacher');
-  const studentAccounts = issuedAccounts.filter((a) => a.role === 'student');
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-white">
@@ -143,8 +193,7 @@ export function AuthView({ onAuthenticated, pendingDeepLink }: AuthViewProps) {
                 <span>Attendance QR Link Detected</span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                Sign in with your IIIT Bhopal Scholar ID email and password to verify GPS and
-                record attendance for session{' '}
+                Sign in with Google to verify your classroom GPS and record attendance for session{' '}
                 <span className="font-mono font-semibold text-slate-900">
                   {pendingDeepLink.sessionId}
                 </span>
@@ -153,381 +202,259 @@ export function AuthView({ onAuthenticated, pendingDeepLink }: AuthViewProps) {
             </div>
           )}
 
-          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">
-            {mode === 'login' ? 'Sign in to RollCall' : 'Register IIIT Bhopal account'}
-          </h1>
-          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-            Use your issued randomized password or your custom password. You can change your
-            password anytime after signing in.
-          </p>
+          {!firebaseUser ? (
+            <>
+              <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900">
+                Sign in to RollCall
+              </h1>
+              <p className="mt-2.5 text-sm text-slate-600 leading-relaxed">
+                Verified classroom attendance for IIIT Bhopal backed by Firebase Authentication and
+                Cloud Firestore. Sign in with your Google account to open your faculty or student
+                workspace.
+              </p>
 
-          {/* Segmented Mode Control */}
-          <div
-            className="mt-6 grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg"
-            role="tablist"
-            aria-label="Authentication mode"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'login'}
-              onClick={() => {
-                setMode('login');
-                setError(null);
-              }}
-              className={`py-2 px-4 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'login'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'register'}
-              onClick={() => {
-                setMode('register');
-                setError(null);
-              }}
-              className={`py-2 px-4 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
-                mode === 'register'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
+              <div className="mt-7 space-y-4">
+                <div className="flex">
+                  <GoogleSignInButton
+                    onClick={handleGoogleSignIn}
+                    disabled={signingIn}
+                    label={signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}
+                  />
+                </div>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {mode === 'register' && (
-              <>
-                <div>
-                  <label
-                    htmlFor="auth-name"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
+                {error && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800 leading-relaxed"
                   >
-                    Full Name
-                  </label>
-                  <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    {error}
+                  </div>
+                )}
+
+                <div className="pt-5 border-t border-slate-200 space-y-2.5 text-xs text-slate-600">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold text-slate-900">
+                        Persistent Cloud Firestore Backend
+                      </span>
+                      <p className="mt-0.5 leading-relaxed">
+                        Sessions, rotating 30-second QR hashes, 20 m GPS geofence logs, and student
+                        rosters stay synced in real time across devices and deployments.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-3">
+                <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+                  Complete Your Profile
+                </h1>
+                <button
+                  type="button"
+                  onClick={() => void signOutFirebase()}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Switch Account</span>
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                Signed in as{' '}
+                <span className="font-mono font-semibold text-slate-900">
+                  {firebaseUser.email}
+                </span>
+                . Confirm your RollCall details once to initialize your Firestore profile.
+              </p>
+
+              {checkingRole ? (
+                <div className="mt-6 space-y-3">
+                  <div className="h-10 bg-slate-100 rounded-lg animate-pulse" />
+                  <div className="h-10 bg-slate-100 rounded-lg animate-pulse" />
+                </div>
+              ) : (
+                <form onSubmit={handleCreateProfile} className="mt-6 space-y-4">
+                  {canBeTeacher && (
+                    <div>
+                      <label
+                        htmlFor="setup-role"
+                        className="block text-xs font-medium text-slate-700 mb-1.5"
+                      >
+                        Workspace Role
+                      </label>
+                      <select
+                        id="setup-role"
+                        value={role}
+                        onChange={(e) => {
+                          const next = e.target.value as UserRole;
+                          setRole(next);
+                          setDepartment(
+                            next === 'teacher'
+                              ? 'Computer Science & Engineering · IIIT Bhopal'
+                              : 'B.Tech CSE · Batch 02'
+                          );
+                        }}
+                        className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                      >
+                        <option value="teacher">
+                          Professor / Admin (Manage Sessions, Roster &amp; Google Sheets)
+                        </option>
+                        <option value="student">
+                          Student (Scan QR, 75% Tracker &amp; Safe Skips)
+                        </option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="setup-name"
+                      className="block text-xs font-medium text-slate-700 mb-1.5"
+                    >
+                      Full Name
+                    </label>
+                    <div className="relative">
+                      <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="setup-name"
+                        type="text"
+                        required
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="e.g. Devansh"
+                        className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                      />
+                    </div>
+                  </div>
+
+                  {role === 'student' && (
+                    <div>
+                      <label
+                        htmlFor="setup-scholar"
+                        className="block text-xs font-medium text-slate-700 mb-1.5"
+                      >
+                        IIIT Bhopal Scholar ID
+                      </label>
+                      <input
+                        id="setup-scholar"
+                        type="text"
+                        required
+                        value={scholarId}
+                        onChange={(e) => setScholarId(e.target.value.toUpperCase())}
+                        placeholder="26U020013"
+                        className="w-full px-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="setup-dept"
+                      className="block text-xs font-medium text-slate-700 mb-1.5"
+                    >
+                      Department / Batch
+                    </label>
                     <input
-                      id="auth-name"
+                      id="setup-dept"
                       type="text"
                       required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Raghav Gupta"
-                      className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                      value={department}
+                      onChange={(e) => setDepartment(e.target.value)}
+                      placeholder="B.Tech CSE · Batch 02"
+                      className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label
-                    htmlFor="auth-role"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Account Role
-                  </label>
-                  <select
-                    id="auth-role"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as UserRole)}
-                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                  >
-                    <option value="student">Student (Scholar_id@iiitbhopal.ac.in)</option>
-                    <option value="teacher">Professor (name.surname@iiitbhopal.ac.in)</option>
-                  </select>
-                </div>
-
-                {role === 'teacher' && (
-                  <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900">
-                        Assigned Subjects (scopes attendance visibility)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={addSubjectRow}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add Subject</span>
-                      </button>
-                    </div>
-                    {assignedSubjects.map((row, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                        <input
-                          type="text"
-                          required
-                          value={row.courseCode}
-                          onChange={(e) =>
-                            updateSubjectRow(idx, 'courseCode', e.target.value.toUpperCase())
-                          }
-                          placeholder="CS309"
-                          aria-label={`Course code ${idx + 1}`}
-                          className="col-span-4 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                        />
-                        <input
-                          type="text"
-                          required
-                          value={row.subject}
-                          onChange={(e) => updateSubjectRow(idx, 'subject', e.target.value)}
-                          placeholder="Operating Systems"
-                          aria-label={`Subject name ${idx + 1}`}
-                          className="col-span-7 px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                        />
+                  {role === 'teacher' && (
+                    <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900">
+                          Assigned Subjects (scopes attendance visibility)
+                        </span>
                         <button
                           type="button"
-                          disabled={assignedSubjects.length <= 1}
-                          onClick={() => removeSubjectRow(idx)}
-                          aria-label="Remove subject"
-                          className="col-span-1 flex justify-center p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30"
+                          onClick={addSubjectRow}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Subject</span>
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-
-            <div>
-              <label
-                htmlFor="auth-email"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                IIIT Bhopal Email
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  autoComplete="username"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder={
-                    mode === 'register' && role === 'teacher'
-                      ? 'name.surname@iiitbhopal.ac.in'
-                      : 'meera.sharma@iiitbhopal.ac.in or 26U020013@iiitbhopal.ac.in'
-                  }
-                  className="w-full pl-9 pr-3 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                />
-              </div>
-              {mode === 'register' && role === 'student' && (
-                <p className="mt-1 text-xs text-slate-500">
-                  Format: year + U + batch + 4-digit roll (e.g. 26U020013@iiitbhopal.ac.in)
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={mode === 'register' ? 8 : 4}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === 'login'
-                      ? 'Enter issued or custom password'
-                      : 'Minimum 8 characters'
-                  }
-                  className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800"
-              >
-                {error}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <span>
-                {loading
-                  ? 'Verifying Credentials...'
-                  : mode === 'login'
-                  ? 'Sign In'
-                  : 'Create Account'}
-              </span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </form>
-
-          {/* Collapsible Issued Credentials Drawer (Dummy DB Mode Only) */}
-          {issuedAccounts.length > 0 && (
-            <div className="mt-7 pt-5 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setCredentialsOpen((v) => !v)}
-                className="w-full flex items-center justify-between gap-3 py-2 text-left text-xs font-semibold text-slate-800 hover:text-blue-700 transition-colors"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <KeyRound className="w-3.5 h-3.5 text-blue-700" />
-                  <span>Issued Credentials (Dummy DB Reference)</span>
-                </span>
-                {credentialsOpen ? (
-                  <ChevronUp className="w-4 h-4 text-slate-400" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 text-slate-400" />
-                )}
-              </button>
-
-              {credentialsOpen && (
-                <div className="mt-2 space-y-3">
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Each user starts with a unique randomized password distributed offline. Once a
-                    user updates their password inside the portal, their initial password is erased.
-                  </p>
-
-                  {/* Professors */}
-                  <div>
-                    <div className="text-xs font-semibold text-slate-700 mb-1.5">
-                      Faculty ({facultyAccounts.length})
-                    </div>
-                    <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden bg-slate-50/50">
-                      {facultyAccounts.map((acct) => (
-                        <div
-                          key={acct.uid}
-                          className="px-3 py-2.5 flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium text-slate-900 truncate">{acct.name}</div>
-                            <div className="font-mono text-slate-600 truncate">{acct.email}</div>
-                            {acct.assignedSubjects && acct.assignedSubjects.length > 0 && (
-                              <div className="text-slate-500 mt-0.5 truncate">
-                                Subjects:{' '}
-                                {acct.assignedSubjects.map((s) => s.courseCode).join(', ')}
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {acct.initialPassword ? (
-                              <>
-                                <code className="font-mono text-xs font-semibold text-slate-900 bg-white border border-slate-200 px-2 py-1 rounded">
-                                  {acct.initialPassword}
-                                </code>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFillCredentials(acct)}
-                                  className="text-blue-700 hover:underline font-medium whitespace-nowrap"
-                                >
-                                  Fill
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyPassword(acct)}
-                                  aria-label={`Copy password for ${acct.email}`}
-                                  className="p-1 text-slate-500 hover:text-slate-900"
-                                >
-                                  {copiedUid === acct.uid ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </>
-                            ) : (
-                              <span className="text-slate-400 italic whitespace-nowrap">
-                                Password changed
-                              </span>
-                            )}
-                          </div>
+                      {assignedSubjects.map((row, idx) => (
+                        <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                          <input
+                            type="text"
+                            required
+                            value={row.courseCode}
+                            onChange={(e) =>
+                              updateSubjectRow(idx, 'courseCode', e.target.value.toUpperCase())
+                            }
+                            placeholder="CS301"
+                            aria-label={`Course code ${idx + 1}`}
+                            className="col-span-4 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                          />
+                          <input
+                            type="text"
+                            required
+                            value={row.subject}
+                            onChange={(e) => updateSubjectRow(idx, 'subject', e.target.value)}
+                            placeholder="Data Structures & Algorithms"
+                            aria-label={`Subject name ${idx + 1}`}
+                            className="col-span-7 px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                          />
+                          <button
+                            type="button"
+                            disabled={assignedSubjects.length <= 1}
+                            onClick={() => removeSubjectRow(idx)}
+                            aria-label="Remove subject"
+                            className="col-span-1 flex justify-center p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       ))}
                     </div>
-                  </div>
+                  )}
 
-                  {/* Students */}
-                  <div>
-                    <div className="text-xs font-semibold text-slate-700 mb-1.5">
-                      Students ({studentAccounts.length})
+                  {error && (
+                    <div
+                      role="alert"
+                      className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800"
+                    >
+                      {error}
                     </div>
-                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-200 border border-slate-200 rounded-lg bg-slate-50/50">
-                      {studentAccounts.map((acct) => (
-                        <div
-                          key={acct.uid}
-                          className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium text-slate-900 truncate">
-                              {acct.name}{' '}
-                              <span className="font-mono text-slate-500">
-                                ({acct.scholarId})
-                              </span>
-                            </div>
-                            <div className="font-mono text-slate-500 truncate">{acct.email}</div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {acct.initialPassword ? (
-                              <>
-                                <code className="font-mono text-xs font-semibold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded">
-                                  {acct.initialPassword}
-                                </code>
-                                <button
-                                  type="button"
-                                  onClick={() => handleFillCredentials(acct)}
-                                  className="text-blue-700 hover:underline font-medium whitespace-nowrap"
-                                >
-                                  Fill
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyPassword(acct)}
-                                  aria-label={`Copy password for ${acct.email}`}
-                                  className="p-1 text-slate-500 hover:text-slate-900"
-                                >
-                                  {copiedUid === acct.uid ? (
-                                    <Check className="w-3.5 h-3.5 text-emerald-700" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </>
-                            ) : (
-                              <span className="text-slate-400 italic whitespace-nowrap">
-                                Password changed
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <span>
+                      {savingProfile ? 'Saving Profile...' : 'Continue to RollCall'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </form>
               )}
-            </div>
+            </>
           )}
         </main>
 
-        <footer className="flex items-center justify-between text-xs text-slate-500 pt-4 border-t border-slate-100">
-          <span>IIIT Bhopal · Department of CSE</span>
-          <span className="font-mono">Salted scrypt Auth · Dummy Firestore</span>
+        {/* Homepage Developer Attribution Footer */}
+        <footer className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500 pt-4 border-t border-slate-100">
+          <div className="text-slate-700">
+            Developed by <span className="font-semibold text-slate-900">{DEVANSH_NAME}</span> ·
+            Scholar ID{' '}
+            <span className="font-mono font-semibold text-slate-900">{DEVANSH_SCHOLAR_ID}</span> ·
+            IIIT Bhopal
+          </div>
+          <span className="font-mono text-slate-500 whitespace-nowrap">
+            Firebase Auth · Cloud Firestore
+          </span>
         </footer>
       </div>
 
@@ -565,8 +492,8 @@ export function AuthView({ onAuthenticated, pendingDeepLink }: AuthViewProps) {
               <div className="mt-0.5 text-xs text-slate-300">Tracker + Safe Skips</div>
             </div>
             <div>
-              <div className="font-mono text-lg font-semibold tabular-nums text-white">Tabs</div>
-              <div className="mt-0.5 text-xs text-slate-300">New Sheet tab per class</div>
+              <div className="font-mono text-lg font-semibold tabular-nums text-white">Cloud</div>
+              <div className="mt-0.5 text-xs text-slate-300">Live Firestore sync</div>
             </div>
           </div>
         </div>

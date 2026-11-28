@@ -12,8 +12,8 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Globe,
+  GraduationCap,
   History,
-  KeyRound,
   Link2,
   LogOut,
   Maximize2,
@@ -37,7 +37,34 @@ import type {
   TeacherTrackerResponse,
   User,
 } from '../../shared/types.ts';
-import { api, ApiError, formatDateAndTime, formatTimeShort } from '../lib/api.ts';
+import { formatDateAndTime, formatTimeShort } from '../lib/api.ts';
+import {
+  buildPublicSession,
+  buildQrPayload,
+  buildSessionDetail,
+  computeTeacherTracker,
+  createAttendanceSession,
+  DEVANSH_SCHOLAR_ID,
+  downloadSessionExcelFromData,
+  downloadTrackerExcelFromData,
+  endAttendanceSession,
+  fetchAllTeacherAttendanceAndLogs,
+  getSessionPrivateQr,
+  getTeacherSheetsConfig,
+  isBootstrapAdminEmail,
+  rotateSessionQrToken,
+  saveTeacherSheetsConfig,
+  seedDummyFirestoreData,
+  subscribeToRoster,
+  subscribeToSessionAttendanceForTeacher,
+  subscribeToSessionAuditLogsForTeacher,
+  subscribeToTeacherSessions,
+  type FirestoreAttendanceDoc,
+  type FirestoreAuditLogDoc,
+  type FirestorePrivateQrDoc,
+  type FirestoreSessionDoc,
+  type RosterStudentDoc,
+} from '../lib/firestoreStore.ts';
 import {
   buildSessionTabTitle,
   getGoogleSheetsToken,
@@ -47,7 +74,6 @@ import {
 } from '../lib/googleSheets.ts';
 import { DatabaseInspector } from './DatabaseInspector.tsx';
 import { LinkedSheetModal } from './LinkedSheetModal.tsx';
-import { ChangePasswordModal } from './ChangePasswordModal.tsx';
 
 type TeacherTab = 'live' | 'tracker' | 'sessions' | 'audit' | 'database';
 type RosterFilter = 'all' | 'Present' | 'Absent' | 'Rejected';
@@ -55,23 +81,40 @@ type TrackerStandingFilter = 'all' | 'below75' | 'onTrack';
 
 interface TeacherDashboardProps {
   user: User;
+  canPreviewStudent?: boolean;
+  onSwitchToStudentPreview?: () => void;
   onSignOut: () => void;
 }
 
-export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
+export function TeacherDashboard({
+  user,
+  canPreviewStudent = false,
+  onSwitchToStudentPreview,
+  onSignOut,
+}: TeacherDashboardProps) {
   const assignedSubjects = useMemo(() => user.assignedSubjects ?? [], [user.assignedSubjects]);
+  const isAdmin = useMemo(() => isBootstrapAdminEmail(user.email), [user.email]);
 
   const [activeTab, setActiveTab] = useState<TeacherTab>('live');
-  const [sessions, setSessions] = useState<PublicAttendanceSession[]>([]);
+  const [rosterStudents, setRosterStudents] = useState<RosterStudentDoc[]>([]);
+  const [rosterLoaded, setRosterLoaded] = useState(false);
+  const [rawSessions, setRawSessions] = useState<FirestoreSessionDoc[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SessionDetailResponse | null>(null);
+  const [selectedAttendance, setSelectedAttendance] = useState<FirestoreAttendanceDoc[]>([]);
+  const [selectedAuditLogs, setSelectedAuditLogs] = useState<FirestoreAuditLogDoc[]>([]);
+
+  const [allAttendanceBySession, setAllAttendanceBySession] = useState<
+    Map<string, FirestoreAttendanceDoc[]>
+  >(() => new Map());
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+
+  const [privateQrDoc, setPrivateQrDoc] = useState<FirestorePrivateQrDoc | null>(null);
   const [qrPayload, setQrPayload] = useState<QrPayloadResponse | null>(null);
   const [qrSecondsLeft, setQrSecondsLeft] = useState<number>(30);
   const [customQrBaseUrl, setCustomQrBaseUrl] = useState<string>('');
   const [qrUrlEditorOpen, setQrUrlEditorOpen] = useState(false);
 
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [trackerData, setTrackerData] = useState<TeacherTrackerResponse | null>(null);
   const [trackerCourseFilter, setTrackerCourseFilter] = useState<string>('');
   const [trackerStandingFilter, setTrackerStandingFilter] =
     useState<TrackerStandingFilter>('all');
@@ -82,13 +125,12 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
   const [auditStatusFilter, setAuditStatusFilter] = useState<'all' | 'Accepted' | 'Rejected'>('all');
   const [auditSearch, setAuditSearch] = useState('');
 
-  const [loadingSessions, setLoadingSessions] = useState(true);
+  const [seedingInitial, setSeedingInitial] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [exportingTracker, setExportingTracker] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [projectorOpen, setProjectorOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
@@ -107,11 +149,15 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
     useState<SessionDetailResponse | null>(null);
 
   const syncBusyRef = useRef(false);
+  const rotatingRef = useRef(false);
+  const autoSeededRef = useRef(false);
   const prevSessionStatusRef = useRef<Record<string, SessionStatus>>({});
 
   // Create session form state (scoped strictly to professor's assignedSubjects)
   const [courseCode, setCourseCode] = useState(assignedSubjects[0]?.courseCode ?? 'CS301');
-  const [subject, setSubject] = useState(assignedSubjects[0]?.subject ?? 'Data Structures & Algorithms');
+  const [subject, setSubject] = useState(
+    assignedSubjects[0]?.subject ?? 'Data Structures & Algorithms'
+  );
   const [room, setRoom] = useState('NTB-204 · IIIT Bhopal');
   const [durationMinutes, setDurationMinutes] = useState('15');
   const [radiusMeters, setRadiusMeters] = useState('20');
@@ -120,6 +166,8 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
   const [creating, setCreating] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  const loadingSessions = !rosterLoaded || !sessionsLoaded;
 
   const activeSheet: LinkedSpreadsheetItem | null = useMemo(() => {
     if (sheetsState.spreadsheets.length === 0) return null;
@@ -130,88 +178,180 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
     );
   }, [sheetsState]);
 
-  // Initialize Google Sheets auth listener & fetch persisted multi-spreadsheet state
+  // 1. Initialize Google Sheets OAuth listener & load persisted linked sheets from Firestore
   useEffect(() => {
     const unsubscribe = initGoogleSheetsAuth(
       () => setGoogleConnected(true),
       () => setGoogleConnected(false)
     );
-    api
-      .getLinkedSheets()
+    getTeacherSheetsConfig(user.uid)
       .then((res) => setSheetsState(res))
       .catch(() => {});
     return () => unsubscribe();
-  }, []);
+  }, [user.uid]);
 
-  const loadSessions = useCallback(async (preferredId?: string) => {
-    try {
-      const res = await api.getSessions();
-      setSessions(res.sessions);
+  // 2. Real-time Firestore subscriptions for Roster & Teacher Sessions
+  useEffect(() => {
+    const unsubRoster = subscribeToRoster(user, (list) => {
+      setRosterStudents(list);
+      setRosterLoaded(true);
+    });
+    const unsubSessions = subscribeToTeacherSessions(user.uid, (list) => {
+      setRawSessions(list);
+      setSessionsLoaded(true);
       setSelectedSessionId((current) => {
-        if (preferredId && res.sessions.some((s) => s.sessionId === preferredId)) {
-          return preferredId;
-        }
-        if (current && res.sessions.some((s) => s.sessionId === current)) {
+        if (current && list.some((s) => s.sessionId === current)) {
           return current;
         }
-        const active = res.sessions.find((s) => s.status === 'active');
-        return active?.sessionId ?? res.sessions[0]?.sessionId ?? null;
+        const active = list.find((s) => s.status === 'active');
+        return active?.sessionId ?? list[0]?.sessionId ?? null;
       });
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Unable to load sessions.');
-    } finally {
-      setLoadingSessions(false);
-    }
-  }, []);
+    });
 
-  const loadSelectedSession = useCallback(async (sessionId: string) => {
-    try {
-      const res = await api.getSessionDetail(sessionId);
-      setDetail(res);
-      return res;
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Unable to load session details.');
-      return null;
-    }
-  }, []);
+    return () => {
+      unsubRoster();
+      unsubSessions();
+    };
+  }, [user]);
 
-  const loadQr = useCallback(
-    async (sessionId: string, overrideBase?: string) => {
-      try {
-        const base = overrideBase !== undefined ? overrideBase : customQrBaseUrl;
-        const qr = await api.getSessionQr(sessionId, base.trim() || undefined);
-        setQrPayload(qr);
-        setQrSecondsLeft(qr.secondsRemaining);
-      } catch {
-        // Handled by session detail state
+  // 3. Auto-seed IIIT Bhopal dummy data once on first boot if Firestore is completely empty
+  useEffect(() => {
+    if (
+      !rosterLoaded ||
+      !sessionsLoaded ||
+      autoSeededRef.current ||
+      seedingInitial ||
+      rosterStudents.length > 0 ||
+      rawSessions.length > 0
+    ) {
+      return;
+    }
+    autoSeededRef.current = true;
+    setSeedingInitial(true);
+    seedDummyFirestoreData(user)
+      .then((res) => {
+        setBannerNotice(
+          `Initialized Cloud Firestore with ${res.rosterCount} IIIT Bhopal students (including Devansh · ${DEVANSH_SCHOLAR_ID}) and ${res.sessionsCount} sample sessions. You can replace dummy data anytime from the Database tab.`
+        );
+      })
+      .catch((err) => {
+        setBannerError(
+          err instanceof Error ? err.message : 'Unable to initialize Firestore dummy data.'
+        );
+      })
+      .finally(() => {
+        setSeedingInitial(false);
+      });
+  }, [rosterLoaded, sessionsLoaded, rosterStudents.length, rawSessions.length, seedingInitial, user]);
+
+  // 4. Real-time subscriptions for the currently selected session's attendance & auditLogs
+  useEffect(() => {
+    if (!selectedSessionId) {
+      setSelectedAttendance([]);
+      setSelectedAuditLogs([]);
+      return;
+    }
+    const unsubAtt = subscribeToSessionAttendanceForTeacher(
+      selectedSessionId,
+      user.uid,
+      isAdmin,
+      (records) => {
+        setSelectedAttendance(records);
+        setAllAttendanceBySession((prev) => {
+          const next = new Map(prev);
+          next.set(selectedSessionId, records);
+          return next;
+        });
       }
-    },
-    [customQrBaseUrl]
+    );
+    const unsubLogs = subscribeToSessionAuditLogsForTeacher(
+      selectedSessionId,
+      user.uid,
+      isAdmin,
+      (logs) => {
+        setSelectedAuditLogs(logs);
+      }
+    );
+
+    return () => {
+      unsubAtt();
+      unsubLogs();
+    };
+  }, [selectedSessionId, user.uid, isAdmin]);
+
+  // 5. Fetch cross-session attendance & audit logs for Tracker, Sessions counts, Audit & Database tabs
+  const refreshAggregates = useCallback(async () => {
+    if (rawSessions.length === 0) {
+      setAllAttendanceBySession(new Map());
+      setAuditLogs([]);
+      return;
+    }
+    try {
+      const res = await fetchAllTeacherAttendanceAndLogs(rawSessions, user.uid, isAdmin);
+      setAllAttendanceBySession(res.attendanceBySession);
+      setAuditLogs(res.allAuditLogs);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : 'Unable to refresh Firestore attendance aggregates.'
+      );
+    }
+  }, [rawSessions, user.uid, isAdmin]);
+
+  useEffect(() => {
+    void refreshAggregates();
+  }, [refreshAggregates]);
+
+  // Computed public sessions list, selected detail, tracker, and flattened attendance
+  const sessions: PublicAttendanceSession[] = useMemo(
+    () =>
+      rawSessions.map((s) =>
+        buildPublicSession(
+          s,
+          rosterStudents.length,
+          allAttendanceBySession.get(s.sessionId) ?? []
+        )
+      ),
+    [rawSessions, rosterStudents.length, allAttendanceBySession]
   );
 
-  const loadAuditLogs = useCallback(async () => {
-    try {
-      const statusParam = auditStatusFilter === 'all' ? undefined : auditStatusFilter;
-      const res = await api.getAuditLogs({ status: statusParam });
-      setAuditLogs(res.logs);
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Unable to load audit logs.');
-    }
-  }, [auditStatusFilter]);
+  const selectedRawSession = useMemo(
+    () => rawSessions.find((s) => s.sessionId === selectedSessionId) ?? null,
+    [rawSessions, selectedSessionId]
+  );
 
-  const loadTeacherTracker = useCallback(async () => {
-    try {
-      const res = await api.getTeacherTracker(trackerCourseFilter || undefined);
-      setTrackerData(res);
-    } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Unable to load attendance tracker.');
+  const detail: SessionDetailResponse | null = useMemo(() => {
+    if (!selectedRawSession) return null;
+    return buildSessionDetail(
+      selectedRawSession,
+      rosterStudents,
+      selectedAttendance,
+      selectedAuditLogs
+    );
+  }, [selectedRawSession, rosterStudents, selectedAttendance, selectedAuditLogs]);
+
+  const trackerData: TeacherTrackerResponse = useMemo(
+    () =>
+      computeTeacherTracker(
+        user,
+        rosterStudents,
+        rawSessions,
+        allAttendanceBySession,
+        trackerCourseFilter || undefined
+      ),
+    [user, rosterStudents, rawSessions, allAttendanceBySession, trackerCourseFilter]
+  );
+
+  const allAttendanceFlat = useMemo(() => {
+    const out: FirestoreAttendanceDoc[] = [];
+    for (const list of allAttendanceBySession.values()) {
+      out.push(...list);
     }
-  }, [trackerCourseFilter]);
+    return out.sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
+  }, [allAttendanceBySession]);
 
   /**
    * Core per-class Google Sheet tab sync: creates a new worksheet tab inside the
-   * currently selected spreadsheet (or updates it cleanly if already created) and
-   * persists the mapping so automatic completion doesn't double-fire.
+   * currently selected spreadsheet and persists the mapping to Firestore teacherSheets/{uid}.
    */
   const executeTabSync = useCallback(
     async (
@@ -235,10 +375,24 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
           sessionDetail,
           existingTabName
         );
-        const updatedState = await api.updateLinkedSheet(targetSheet.spreadsheetId, {
-          syncedSessionId: sessionDetail.session.sessionId,
-          tabName: result.tabName,
-        });
+        const nowIso = new Date().toISOString();
+        const nextState: LinkedSpreadsheetsState = {
+          ...sheetsState,
+          spreadsheets: sheetsState.spreadsheets.map((item) =>
+            item.spreadsheetId === targetSheet.spreadsheetId
+              ? {
+                  ...item,
+                  lastSyncedAt: nowIso,
+                  lastSyncedTabName: result.tabName,
+                  syncedSessions: {
+                    ...(item.syncedSessions || {}),
+                    [sessionDetail.session.sessionId]: result.tabName,
+                  },
+                }
+              : item
+          ),
+        };
+        const updatedState = await saveTeacherSheetsConfig(user.uid, nextState);
         setSheetsState(updatedState);
         setPendingAutoSyncDetail((cur) =>
           cur?.session.sessionId === sessionDetail.session.sessionId ? null : cur
@@ -263,76 +417,128 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
         syncBusyRef.current = false;
       }
     },
-    []
+    [sheetsState, user.uid]
+  );
+
+  // Load & render QR code from teacher-only sessions/{sessionId}/private/qr
+  const loadQr = useCallback(
+    async (sessionId: string, overrideBase?: string) => {
+      const target = rawSessions.find((s) => s.sessionId === sessionId);
+      if (!target) return;
+      if (target.status !== 'active') {
+        setQrPayload(null);
+        setPrivateQrDoc(null);
+        return;
+      }
+      try {
+        let qrDoc = await getSessionPrivateQr(sessionId);
+        const expired =
+          !qrDoc || Date.now() >= new Date(qrDoc.tokenExpiresAt).getTime();
+        if (expired && !rotatingRef.current) {
+          rotatingRef.current = true;
+          try {
+            qrDoc = await rotateSessionQrToken(sessionId, user.uid);
+          } finally {
+            rotatingRef.current = false;
+          }
+        }
+        if (!qrDoc) return;
+        setPrivateQrDoc(qrDoc);
+        const base = overrideBase !== undefined ? overrideBase : customQrBaseUrl;
+        const built = await buildQrPayload(target, qrDoc, base.trim() || undefined);
+        setQrPayload(built);
+        setQrSecondsLeft(built.secondsRemaining);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : 'Unable to generate session QR.');
+      }
+    },
+    [rawSessions, user.uid, customQrBaseUrl]
   );
 
   useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+    if (!selectedRawSession) {
+      setQrPayload(null);
+      setPrivateQrDoc(null);
+      return;
+    }
+    prevSessionStatusRef.current[selectedRawSession.sessionId] = selectedRawSession.status;
+    void loadQr(selectedRawSession.sessionId);
+  }, [selectedRawSession?.sessionId, selectedRawSession?.status, loadQr]);
 
+  // 1-second dynamic QR countdown + automatic 30-second rotation & automatic timer expiry
   useEffect(() => {
-    if (!selectedSessionId) return;
-    loadSelectedSession(selectedSessionId).then((res) => {
-      if (res) {
-        prevSessionStatusRef.current[res.session.sessionId] = res.session.status;
-      }
-    });
-    loadQr(selectedSessionId);
-  }, [selectedSessionId, loadSelectedSession, loadQr]);
+    if (!selectedRawSession || selectedRawSession.status !== 'active') return;
 
-  // Live polling for attendance table + AUTOMATIC new-tab creation on timer expiry (active -> ended)
-  useEffect(() => {
-    if (!selectedSessionId || activeTab !== 'live') return;
-    const interval = window.setInterval(async () => {
-      const latest = await loadSelectedSession(selectedSessionId);
-      loadSessions(selectedSessionId);
-      if (!latest) return;
+    const timer = window.setInterval(async () => {
+      const now = Date.now();
+      const sessionEndMs = new Date(selectedRawSession.endTime).getTime();
 
-      const sid = latest.session.sessionId;
-      const prevStatus = prevSessionStatusRef.current[sid];
-      prevSessionStatusRef.current[sid] = latest.session.status;
-
-      // Detect automatic timer expiration (active -> ended) and trigger new-tab creation
-      if (
-        prevStatus === 'active' &&
-        latest.session.status === 'ended' &&
-        activeSheet &&
-        activeSheet.autoSyncEnabled &&
-        !activeSheet.syncedSessions?.[sid]
-      ) {
-        if (getGoogleSheetsToken()) {
-          await executeTabSync(latest, activeSheet);
-        } else {
-          setPendingAutoSyncDetail(latest);
+      // Detect automatic session window expiration -> transition to ended & auto-create Google Sheet tab
+      if (!Number.isNaN(sessionEndMs) && now > sessionEndMs) {
+        const sid = selectedRawSession.sessionId;
+        if (prevSessionStatusRef.current[sid] === 'active') {
+          prevSessionStatusRef.current[sid] = 'ended';
+          try {
+            await endAttendanceSession(sid);
+            if (
+              detail &&
+              activeSheet &&
+              activeSheet.autoSyncEnabled &&
+              !activeSheet.syncedSessions?.[sid]
+            ) {
+              const endedDetail: SessionDetailResponse = {
+                ...detail,
+                session: { ...detail.session, status: 'ended' },
+              };
+              if (getGoogleSheetsToken()) {
+                await executeTabSync(endedDetail, activeSheet);
+              } else {
+                setPendingAutoSyncDetail(endedDetail);
+              }
+            }
+          } catch {
+            // Handled via error boundary or banner
+          }
         }
+        return;
       }
-    }, 3500);
-    return () => window.clearInterval(interval);
-  }, [selectedSessionId, activeTab, loadSelectedSession, loadSessions, activeSheet, executeTabSync]);
 
-  // 1-second dynamic QR countdown + automatic 30-second rotation fetch
-  useEffect(() => {
-    if (!selectedSessionId || !qrPayload || qrPayload.sessionStatus !== 'active') return;
-    const timer = window.setInterval(() => {
+      if (!privateQrDoc) return;
       const remaining = Math.max(
         0,
-        Math.ceil((new Date(qrPayload.tokenExpiresAt).getTime() - Date.now()) / 1000)
+        Math.ceil((new Date(privateQrDoc.tokenExpiresAt).getTime() - now) / 1000)
       );
       setQrSecondsLeft(remaining);
-      if (remaining <= 0) {
-        loadQr(selectedSessionId);
+      if (remaining <= 0 && !rotatingRef.current) {
+        rotatingRef.current = true;
+        try {
+          const nextQr = await rotateSessionQrToken(selectedRawSession.sessionId, user.uid);
+          setPrivateQrDoc(nextQr);
+          const built = await buildQrPayload(
+            selectedRawSession,
+            nextQr,
+            customQrBaseUrl.trim() || undefined
+          );
+          setQrPayload(built);
+          setQrSecondsLeft(built.secondsRemaining);
+        } catch {
+          // Retry on next tick
+        } finally {
+          rotatingRef.current = false;
+        }
       }
     }, 500);
-    return () => window.clearInterval(timer);
-  }, [selectedSessionId, qrPayload, loadQr]);
 
-  useEffect(() => {
-    if (activeTab === 'audit') {
-      loadAuditLogs();
-    } else if (activeTab === 'tracker') {
-      loadTeacherTracker();
-    }
-  }, [activeTab, loadAuditLogs, loadTeacherTracker]);
+    return () => window.clearInterval(timer);
+  }, [
+    selectedRawSession,
+    privateQrDoc,
+    user.uid,
+    customQrBaseUrl,
+    detail,
+    activeSheet,
+    executeTabSync,
+  ]);
 
   const handleCopyLink = async () => {
     if (!qrPayload?.attendanceUrl) return;
@@ -346,51 +552,67 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
   };
 
   const handleForceRotateQr = async () => {
-    if (!selectedSessionId) return;
+    if (!selectedRawSession) return;
     try {
-      await api.rotateSessionQr(selectedSessionId);
-      await loadQr(selectedSessionId);
+      const nextQr = await rotateSessionQrToken(selectedRawSession.sessionId, user.uid);
+      setPrivateQrDoc(nextQr);
+      const built = await buildQrPayload(
+        selectedRawSession,
+        nextQr,
+        customQrBaseUrl.trim() || undefined
+      );
+      setQrPayload(built);
+      setQrSecondsLeft(built.secondsRemaining);
     } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Could not rotate QR code.');
+      setBannerError(err instanceof Error ? err.message : 'Could not rotate QR code.');
     }
   };
 
   const handleEndSession = async () => {
-    if (!selectedSessionId) return;
+    if (!selectedRawSession || !detail) return;
     try {
-      await api.endSession(selectedSessionId);
-      const [, latestDetail] = await Promise.all([
-        loadSessions(selectedSessionId),
-        loadSelectedSession(selectedSessionId),
-        loadQr(selectedSessionId),
-      ]);
-      if (latestDetail) {
-        prevSessionStatusRef.current[latestDetail.session.sessionId] = 'ended';
-        // Reliably trigger new worksheet tab creation when attendance completes
-        if (activeSheet && activeSheet.autoSyncEnabled) {
-          if (getGoogleSheetsToken()) {
-            await executeTabSync(latestDetail, activeSheet);
-          } else {
-            setPendingAutoSyncDetail(latestDetail);
-          }
+      prevSessionStatusRef.current[selectedRawSession.sessionId] = 'ended';
+      await endAttendanceSession(selectedRawSession.sessionId);
+      setQrPayload(null);
+      setPrivateQrDoc(null);
+
+      const endedDetail: SessionDetailResponse = {
+        ...detail,
+        session: {
+          ...detail.session,
+          status: 'ended',
+          endTime: new Date().toISOString(),
+        },
+      };
+
+      // Reliably trigger new worksheet tab creation when attendance completes
+      if (activeSheet && activeSheet.autoSyncEnabled) {
+        if (getGoogleSheetsToken()) {
+          await executeTabSync(endedDetail, activeSheet);
+        } else {
+          setPendingAutoSyncDetail(endedDetail);
         }
       }
     } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Could not end session.');
+      setBannerError(err instanceof Error ? err.message : 'Could not end session.');
     }
   };
 
   const handleSelectActiveSheet = async (spreadsheetId: string) => {
     setBannerError(null);
     try {
-      const updated = await api.setActiveSheet(spreadsheetId);
+      const nextState: LinkedSpreadsheetsState = {
+        ...sheetsState,
+        activeSpreadsheetId: spreadsheetId,
+      };
+      const updated = await saveTeacherSheetsConfig(user.uid, nextState);
       setSheetsState(updated);
       const chosen = updated.spreadsheets.find((s) => s.spreadsheetId === spreadsheetId);
       if (chosen) {
         setBannerNotice(`Selected "${chosen.spreadsheetTitle}" as target Google Sheet.`);
       }
     } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Could not switch target sheet.');
+      setBannerError(err instanceof Error ? err.message : 'Could not switch target sheet.');
     }
   };
 
@@ -414,9 +636,13 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
     setExportingId(session.sessionId);
     setBannerError(null);
     try {
-      await api.downloadExcel(session.sessionId, session.courseCode);
+      const raw = rawSessions.find((s) => s.sessionId === session.sessionId);
+      const recs = allAttendanceBySession.get(session.sessionId) ?? [];
+      const built = raw ? buildSessionDetail(raw, rosterStudents, recs, []) : detail;
+      if (!built) throw new Error('Session details not ready.');
+      await downloadSessionExcelFromData(built.session, built.roster);
     } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Excel export failed.');
+      setBannerError(err instanceof Error ? err.message : 'Excel export failed.');
     } finally {
       setExportingId(null);
     }
@@ -426,9 +652,9 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
     setExportingTracker(true);
     setBannerError(null);
     try {
-      await api.downloadTeacherTrackerExcel(trackerCourseFilter || undefined);
+      await downloadTrackerExcelFromData(trackerData, user.name);
     } catch (err) {
-      setBannerError(err instanceof ApiError ? err.message : 'Tracker export failed.');
+      setBannerError(err instanceof Error ? err.message : 'Tracker export failed.');
     } finally {
       setExportingTracker(false);
     }
@@ -461,7 +687,7 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
     setCreating(true);
     try {
       const matched = assignedSubjects.find((s) => s.courseCode === courseCode);
-      const res = await api.createSession({
+      const { session: created, privateQr } = await createAttendanceSession(user, {
         courseCode,
         subject: matched ? matched.subject : subject,
         room,
@@ -472,12 +698,17 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
       });
       setCreateModalOpen(false);
       setActiveTab('live');
-      prevSessionStatusRef.current[res.session.sessionId] = res.session.status;
-      await loadSessions(res.session.sessionId);
-      await loadSelectedSession(res.session.sessionId);
-      await loadQr(res.session.sessionId);
+      prevSessionStatusRef.current[created.sessionId] = created.status;
+      setSelectedSessionId(created.sessionId);
+      setPrivateQrDoc(privateQr);
+      const built = await buildQrPayload(created, privateQr, customQrBaseUrl.trim() || undefined);
+      setQrPayload(built);
+      setQrSecondsLeft(built.secondsRemaining);
+      setBannerNotice(
+        `Started session ${created.sessionId} (${created.courseCode}) in Cloud Firestore.`
+      );
     } catch (err) {
-      setCreateError(err instanceof ApiError ? err.message : 'Could not create session.');
+      setCreateError(err instanceof Error ? err.message : 'Could not create session.');
     } finally {
       setCreating(false);
     }
@@ -515,6 +746,7 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
     return auditLogs.filter((log) => {
+      if (auditStatusFilter !== 'all' && log.status !== auditStatusFilter) return false;
       if (!q) return true;
       return (
         log.studentName.toLowerCase().includes(q) ||
@@ -524,7 +756,7 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
         log.reason.toLowerCase().includes(q)
       );
     });
-  }, [auditLogs, auditSearch]);
+  }, [auditLogs, auditStatusFilter, auditSearch]);
 
   const currentSession = detail?.session ?? null;
   const attendancePct =
@@ -607,14 +839,16 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setChangePasswordOpen(true)}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>Change Password</span>
-          </button>
+          {canPreviewStudent && onSwitchToStudentPreview && (
+            <button
+              type="button"
+              onClick={onSwitchToStudentPreview}
+              className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Student View ({DEVANSH_SCHOLAR_ID})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onSignOut}
@@ -651,14 +885,16 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
               <Plus className="w-3.5 h-3.5" />
               <span>Start Attendance</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setChangePasswordOpen(true)}
-              aria-label="Change password"
-              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
-            >
-              <KeyRound className="w-4 h-4" />
-            </button>
+            {canPreviewStudent && onSwitchToStudentPreview && (
+              <button
+                type="button"
+                onClick={onSwitchToStudentPreview}
+                aria-label="Switch to Student View"
+                className="lg:hidden p-2 text-blue-700 hover:bg-blue-50 rounded-lg"
+              >
+                <GraduationCap className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onSignOut}
@@ -1749,13 +1985,15 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
             </div>
           )}
 
-          {/* TAB 5: DATABASE INSPECTOR */}
+          {/* TAB 5: CLOUD FIRESTORE DATA MANAGER */}
           {activeTab === 'database' && (
             <DatabaseInspector
-              onDatabaseReset={() => {
-                loadSessions();
-                loadTeacherTracker();
-              }}
+              teacher={user}
+              roster={rosterStudents}
+              sessions={rawSessions}
+              allAttendance={allAttendanceFlat}
+              allAuditLogs={auditLogs}
+              onRefresh={refreshAggregates}
             />
           )}
         </main>
@@ -1764,6 +2002,7 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
       {/* Multi-Spreadsheet Management Modal */}
       {sheetModalOpen && (
         <LinkedSheetModal
+          teacherUid={user.uid}
           sheetsState={sheetsState}
           onStateUpdated={(nextState, notice) => {
             setSheetsState(nextState);
@@ -1771,14 +2010,6 @@ export function TeacherDashboard({ user, onSignOut }: TeacherDashboardProps) {
             if (notice) setBannerNotice(notice);
           }}
           onClose={() => setSheetModalOpen(false)}
-        />
-      )}
-
-      {/* Change Password Modal */}
-      {changePasswordOpen && (
-        <ChangePasswordModal
-          userEmail={user.email}
-          onClose={() => setChangePasswordOpen(false)}
         />
       )}
 

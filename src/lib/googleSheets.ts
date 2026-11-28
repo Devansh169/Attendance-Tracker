@@ -1,23 +1,19 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import type { SessionDetailResponse } from '../../shared/types.ts';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from './firebase.ts';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
-
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 // Keep Google OAuth access token strictly in memory (never localStorage or sessionStorage)
 let isSigningIn = false;
@@ -77,9 +73,9 @@ export function getGoogleSheetsEmail(): string | null {
 }
 
 export async function signOutGoogleSheets(): Promise<void> {
+  // Clear only the in-memory Google Sheets OAuth token so the professor stays signed in to RollCall
   cachedAccessToken = null;
   cachedGoogleEmail = null;
-  await auth.signOut();
 }
 
 export function extractSpreadsheetId(urlOrId: string): string | null {

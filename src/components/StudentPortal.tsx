@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Camera,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Crosshair,
-  KeyRound,
   Link2,
   LogOut,
   MapPin,
@@ -24,19 +24,24 @@ import type {
   User,
 } from '../../shared/types.ts';
 import {
-  api,
-  ApiError,
   formatDateAndTime,
   formatTimeShort,
   parseAttendanceDeepLink,
 } from '../lib/api.ts';
+import {
+  fetchStudentHistoryAndTracker,
+  submitStudentAttendance,
+  subscribeToStudentSessions,
+  type FirestoreSessionDoc,
+} from '../lib/firestoreStore.ts';
 import { QrScannerModal } from './QrScannerModal.tsx';
-import { ChangePasswordModal } from './ChangePasswordModal.tsx';
 
 interface StudentPortalProps {
   user: User;
   initialDeepLink: { sessionId: string; token: string } | null;
   onClearDeepLink: () => void;
+  canReturnToProfessor?: boolean;
+  onReturnToProfessor?: () => void;
   onSignOut: () => void;
 }
 
@@ -46,9 +51,12 @@ export function StudentPortal({
   user,
   initialDeepLink,
   onClearDeepLink,
+  canReturnToProfessor = false,
+  onReturnToProfessor,
   onSignOut,
 }: StudentPortalProps) {
   const [view, setView] = useState<StudentView>('checkin');
+  const [allSessions, setAllSessions] = useState<FirestoreSessionDoc[]>([]);
   const [activeSessions, setActiveSessions] = useState<PublicAttendanceSession[]>([]);
   const [history, setHistory] = useState<StudentAttendanceHistoryItem[]>([]);
   const [tracker, setTracker] = useState<StudentTrackerResponse | null>(null);
@@ -57,7 +65,6 @@ export function StudentPortal({
   const [token, setToken] = useState(initialDeepLink?.token ?? '');
   const [linkInput, setLinkInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   // Interactive What-If skip simulator per courseCode
   const [simulatedSkips, setSimulatedSkips] = useState<Record<string, number>>({});
@@ -73,24 +80,50 @@ export function StudentPortal({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<MarkAttendanceResponse | null>(null);
 
-  const loadStudentData = useCallback(async () => {
-    try {
-      const [sessRes, histRes, trackerRes] = await Promise.all([
-        api.getSessions(),
-        api.getMyAttendance(),
-        api.getStudentTracker(),
-      ]);
-      setActiveSessions(sessRes.sessions);
-      setHistory(histRes.history);
-      setTracker(trackerRes);
-    } catch {
-      // Quietly handle initial load failure
-    }
-  }, []);
+  const refreshStudentRecords = useCallback(
+    async (sessionsList: FirestoreSessionDoc[]) => {
+      try {
+        const { history: hist, tracker: trk } = await fetchStudentHistoryAndTracker(
+          user,
+          sessionsList
+        );
+        setHistory(hist);
+        setTracker(trk);
+      } catch {
+        // Handled by Firestore error boundary if permissions fail
+      }
+    },
+    [user]
+  );
 
   useEffect(() => {
-    loadStudentData();
-  }, [loadStudentData]);
+    const unsub = subscribeToStudentSessions((sessionsList) => {
+      setAllSessions(sessionsList);
+      const now = Date.now();
+      const openList: PublicAttendanceSession[] = sessionsList
+        .filter((s) => s.status === 'active' && now <= new Date(s.endTime).getTime())
+        .map((s) => ({
+          sessionId: s.sessionId,
+          subject: s.subject,
+          courseCode: s.courseCode,
+          room: s.room,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          teacherId: s.teacherUid,
+          teacherName: s.teacherName,
+          latitude: s.latitude,
+          longitude: s.longitude,
+          radiusMeters: s.radiusMeters,
+          status: s.status,
+          presentCount: 0,
+          absentCount: 0,
+          totalStudents: 0,
+        }));
+      setActiveSessions(openList);
+      void refreshStudentRecords(sessionsList);
+    });
+    return () => unsub();
+  }, [refreshStudentRecords]);
 
   useEffect(() => {
     if (initialDeepLink) {
@@ -183,7 +216,7 @@ export function StudentPortal({
 
     setSubmitting(true);
     try {
-      const result = await api.markAttendance({
+      const result = await submitStudentAttendance(user, {
         sessionId: sessionId.trim().toUpperCase(),
         token: token.trim(),
         latitude,
@@ -191,10 +224,10 @@ export function StudentPortal({
       });
       setReceipt(result);
       onClearDeepLink();
-      await loadStudentData();
+      await refreshStudentRecords(allSessions);
     } catch (err) {
       setSubmitError(
-        err instanceof ApiError ? err.message : 'Network error while verifying attendance.'
+        err instanceof Error ? err.message : 'Unable to verify attendance in Cloud Firestore.'
       );
     } finally {
       setSubmitting(false);
@@ -274,14 +307,16 @@ export function StudentPortal({
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setChangePasswordOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">Change Password</span>
-            </button>
+            {canReturnToProfessor && onReturnToProfessor && (
+              <button
+                type="button"
+                onClick={onReturnToProfessor}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Professor View</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onSignOut}
@@ -1145,13 +1180,6 @@ export function StudentPortal({
               setSubmitError('Scanned QR code is not a valid RollCall attendance link.');
             }
           }}
-        />
-      )}
-
-      {changePasswordOpen && (
-        <ChangePasswordModal
-          userEmail={user.email}
-          onClose={() => setChangePasswordOpen(false)}
         />
       )}
     </div>

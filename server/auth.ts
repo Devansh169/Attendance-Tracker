@@ -7,9 +7,9 @@ import type { User, UserRole } from '../shared/types.ts';
 let cachedFallbackSecret: string | null = null;
 
 function getSessionSecret(): Buffer {
-  const envSecret = process.env.SESSION_SECRET?.trim();
+  const envSecret = (process.env.SESSION_SECRET || process.env.SESSION_KEY)?.trim();
   if (envSecret && envSecret.length > 0) {
-    // Deterministically derive a 256-bit key so any non-empty SESSION_SECRET works consistently across serverless instances
+    // Deterministically derive a 256-bit key so any non-empty SESSION_SECRET/SESSION_KEY works consistently across serverless instances
     return crypto.createHash('sha256').update(envSecret, 'utf8').digest();
   }
 
